@@ -1,4 +1,5 @@
 import { useUIStore } from '@/store'
+import { GraduationCap } from 'lucide-react'
 
 const NAV = [
   { section: 'Produtividade' },
@@ -8,10 +9,12 @@ const NAV = [
   { id: 'projetos',    label: 'Projetos',         icon: '📁' },
   { id: 'metas',       label: 'Metas',            icon: '🎯' },
   { id: 'disciplinas', label: 'Disciplinas',      icon: '🏛️' },
+  { id: 'biblioteca',  label: 'Biblioteca',        icon: '📄' },
   { id: 'estudos',     label: 'Estudos',          icon: '📚' },
   { id: 'anotacoes',   label: 'Anotações',        icon: '📝' },
   { id: 'audio',       label: 'Áudio/Aulas',      icon: '🎙️' },
   { section: 'Jurídico' },
+  { id: 'formacao', label: 'Formação jurídica', icon: <GraduationCap size={18} /> },
   { id: 'constituicao',label: 'Constituição',     icon: '⚖️' },
   { id: 'pena',        label: 'Calc. de Pena',   icon: '📊' },
   { id: 'quiz',        label: 'Quiz IA',          icon: '🤖' },
@@ -56,6 +59,9 @@ export default function Sidebar() {
           return (
             <button
               key={item.id}
+              title={item.label}
+              aria-label={item.label}
+              aria-current={currentPanel === item.id ? 'page' : undefined}
               onClick={() => setPanel(item.id)}
               className={`sidebar-item w-full text-left ${currentPanel === item.id ? 'active' : ''}`}
             >

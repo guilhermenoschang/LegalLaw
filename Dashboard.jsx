@@ -1,4 +1,6 @@
 import { useTaskStore, useProjStore, useMetaStore, usePomoStore, useUIStore, useDisciplineStore } from '@/store'
+import { FormationSummary } from '@/components/formation/Formation'
+import { focusWeek } from '@/lib/formation'
 
 const PROJ_COLORS = { purple: '#534AB7', teal: '#1D9E75', amber: '#EF9F27', coral: '#D85A30' }
 const PERIOD_LABEL = { dia: 'Diaria', sem: 'Semanal', mes: 'Mensal' }
@@ -120,9 +122,9 @@ export default function Dashboard() {
   const disciplinesAtRisk = disciplines.filter((discipline) => disciplineProgress(discipline) < 40)
   const disciplineItems = disciplines.map((discipline) => ({ label: discipline.name, value: disciplineProgress(discipline), color: DISC_COLORS[discipline.color] || DISC_COLORS.purple }))
 
-  // Pomodoros — últimos 7 dias (simulado + hoje real)
-  const days = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
-  const pomoData = [3, 5, 4, 2, 6, 1, pomo.doneToday]
+  const week = focusWeek(pomo.history)
+  const days = week.map(day => day.label)
+  const pomoData = week.map(day => day.value)
   const maxPomo  = Math.max(...pomoData, 1)
 
   const projItems = projects.map((p) => {
@@ -138,28 +140,29 @@ export default function Dashboard() {
 
   return (
     <div className="fade-in space-y-5">
+      <FormationSummary />
       {/* KPIs */}
-      <div className="grid grid-cols-4 gap-3">
-        <KPI value={pomo.doneToday} label="Pomodoros hoje" sub={`meta: ${pomo.goal}`} />
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <KPI value={pomoData[6]} label="Pomodoros hoje" sub={`meta: ${pomo.goal}`} />
         <KPI value={done} label="Tarefas concluídas" sub={`de ${tasks.length} totais`} />
         <KPI value={`${metasDone}/${metas.length}`} label="Metas cumpridas" sub={metasAtRisk ? `${metasAtRisk} pedem atencao` : 'em dia'} />
         <KPI value={disciplines.length || projects.length} label={disciplines.length ? 'Disciplinas ativas' : 'Projetos ativos'} sub={disciplines.length ? `${totalTopics} topicos` : ''} />
       </div>
 
       {disciplines.length > 0 && (
-        <div className="grid grid-cols-[1fr_320px] gap-4">
+        <div className="grid lg:grid-cols-[minmax(0,1fr)_320px] gap-4">
           <div className="card">
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider">Dashboard do semestre</h3>
-                <p className="text-xs text-gray-500 mt-1">Progresso por disciplina, puxado da aba Disciplinas.</p>
+                <p className="text-xs text-gray-500 mt-1">Progresso autodeclarado dos tópicos. Não representa nota ou previsão de aprovação.</p>
               </div>
               <button onClick={() => setPanel('disciplinas')} className="btn-secondary text-xs">Abrir disciplinas</button>
             </div>
             <BarChart items={disciplineItems} max={100} />
           </div>
           <div className="panel-hero">
-            <span className="eyebrow">Risco do semestre</span>
+            <span className="eyebrow">Tópicos a desenvolver</span>
             <h2 className="text-xl font-semibold mt-2">{disciplinesAtRisk.length ? `${disciplinesAtRisk.length} disciplina(s) pedem atenção` : `${avgDisciplineProgress}% de média geral`}</h2>
             <p className="text-sm text-slate-300 mt-2">
               Priorize tópicos não iniciados, gere revisão e jogue blocos de estudo na agenda antes da semana apertar.
@@ -169,7 +172,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      <div className="grid grid-cols-[1fr_320px] gap-4">
+      <div className="grid lg:grid-cols-[minmax(0,1fr)_320px] gap-4">
         <div className="card">
           <div className="flex items-center gap-3 mb-4">
             <div className="flex-1">
@@ -178,7 +181,7 @@ export default function Dashboard() {
             </div>
             <button onClick={() => setPanel('metas')} className="btn-secondary text-xs">Abrir metas</button>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid sm:grid-cols-2 gap-3">
             {metasFocus.length ? metasFocus.map((meta) => (
               <GoalRow key={meta.id} meta={meta} onIncrement={incMeta} />
             )) : <p className="text-sm text-gray-400">Nenhuma meta cadastrada.</p>}
@@ -196,13 +199,15 @@ export default function Dashboard() {
       </div>
 
       {/* Gráficos linha 1 */}
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid md:grid-cols-2 gap-4">
         <div className="card">
           <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-4">Pomodoros — últimos 7 dias</h3>
+          <p className="text-xs text-gray-500 mb-2">Somente sessões com data registrada. Registros antigos sem data não entram no gráfico.</p>
           <div className="flex items-end gap-1.5 h-16">
             {pomoData.map((v, i) => (
               <div key={i} className="flex-1 flex flex-col items-center gap-1">
-                <div className="w-full rounded-t-sm transition-all duration-500" style={{ height: `${Math.round((v / maxPomo) * 52) + 4}px`, background: i === 6 ? '#534AB7' : '#AFA9EC' }} />
+                <span className="text-xs">{v}</span>
+                <div className="w-full rounded-t-sm transition-all duration-500" style={{ height: `${Math.round((v / maxPomo) * 52)}px`, background: i === 6 ? '#534AB7' : '#AFA9EC' }} />
                 <span className="text-[10px] text-gray-400">{days[i]}</span>
               </div>
             ))}
@@ -216,7 +221,7 @@ export default function Dashboard() {
       </div>
 
       {/* Gráficos linha 2 */}
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid md:grid-cols-2 gap-4">
         <div className="card">
           <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-4">Status das tarefas</h3>
           <DonutChart

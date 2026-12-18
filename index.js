@@ -1,5 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { useFormationStore, formationSnapshot, hydrateFormation } from './formation'
+import { chooseLegalSource } from '../lib/formation'
 
 /* ─── helpers ──────────────────────────────── */
 const uid = () => Math.random().toString(36).slice(2, 10)
@@ -93,8 +95,10 @@ export const usePomoStore = create(persist(
     setRunning: (v) => set({ running: v }),
     setActiveTask: (id) => set({ activeTaskId: id }),
     completeCycle: (taskTitle) => set((s) => {
-      const newHistory = [{ label: taskTitle || 'Sessão livre', time: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, ...s.history].slice(0, 20)
-      return { doneToday: s.doneToday + 1, history: newHistory, cycles: s.cycles + 1 }
+      const now = new Date()
+      const dayKey = now.toLocaleDateString('en-CA')
+      const newHistory = [{ label: taskTitle || 'Sessão livre', at: now.getTime(), minutes: s.cfg.work, time: now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }, ...s.history]
+      return { dayKey, doneToday: (s.dayKey === dayKey ? s.doneToday : 0) + 1, history: newHistory, cycles: s.cycles + 1 }
     }),
     setCfg: (cfg) => set({ cfg }),
     setSound: (sound) => set({ sound }),
@@ -106,7 +110,7 @@ export const usePomoStore = create(persist(
       set({ left: times[mode], total: times[mode], running: false })
     },
   }),
-  { name: 'lf-pomo', partialize: (s) => ({ cfg: s.cfg, goal: s.goal, sound: s.sound, vol: s.vol, doneToday: s.doneToday, history: s.history }) }
+  { name: 'lf-pomo', partialize: (s) => ({ cfg: s.cfg, goal: s.goal, sound: s.sound, vol: s.vol, dayKey: s.dayKey || null, doneToday: s.doneToday, history: s.history }) }
 ))
 
 /* ─── FLASHCARDS STORE ─────────────────────── */
@@ -254,7 +258,25 @@ export const useDisciplineStore = create(persist(
       return topicId
     },
     updateTopic: (disciplineId, topicId, data) => set((s) => ({ disciplines: s.disciplines.map((d) => d.id === disciplineId ? { ...d, topics: d.topics.map((t) => t.id === topicId ? { ...t, ...data } : t), updatedAt: Date.now() } : d) })),
-    addMaterial: (disciplineId, material) => set((s) => ({ disciplines: s.disciplines.map((d) => d.id === disciplineId ? { ...d, materials: [{ id: uid(), title: material.title || 'Material', type: material.type || 'texto', content: material.content || '', topicId: material.topicId || '', createdAt: Date.now() }, ...d.materials], updatedAt: Date.now() } : d) })),
+    addMaterial: (disciplineId, material) => {
+      const id = uid()
+      set((s) => ({ disciplines: s.disciplines.map((d) => d.id === disciplineId ? {
+        ...d,
+        materials: [normalizeMaterial({ ...material, id }), ...d.materials],
+        updatedAt: Date.now(),
+      } : d) }))
+      return id
+    },
+    updateMaterial: (disciplineId, materialId, data) => set((s) => ({ disciplines: s.disciplines.map((d) => d.id === disciplineId ? {
+      ...d,
+      materials: d.materials.map((material) => material.id === materialId ? normalizeMaterial({ ...material, ...data, id: material.id, updatedAt: Date.now() }) : material),
+      updatedAt: Date.now(),
+    } : d) })),
+    deleteMaterial: (disciplineId, materialId) => set((s) => ({ disciplines: s.disciplines.map((d) => d.id === disciplineId ? {
+      ...d,
+      materials: d.materials.filter((material) => material.id !== materialId),
+      updatedAt: Date.now(),
+    } : d) })),
     linkToTopic: (disciplineId, topicId, key, value) => set((s) => ({ disciplines: s.disciplines.map((d) => d.id === disciplineId ? { ...d, topics: d.topics.map((t) => t.id === topicId ? { ...t, [key]: [...new Set([...(t[key] || []), value])] } : t), updatedAt: Date.now() } : d) })),
   }),
   { name: 'lf-disciplines' }
@@ -284,14 +306,25 @@ function normalizeTopics(topics = []) {
 }
 
 function normalizeMaterials(materials = []) {
-  return Array.isArray(materials) ? materials.map((material) => ({
+  return Array.isArray(materials) ? materials.map(normalizeMaterial) : []
+}
+
+function normalizeMaterial(material = {}) {
+  return {
     id: material.id || uid(),
     title: material.title || 'Material',
     type: material.type || 'texto',
     content: material.content || '',
     topicId: material.topicId || '',
+    fileName: material.fileName || '',
+    mimeType: material.mimeType || '',
+    size: Number(material.size || 0),
+    pages: Number(material.pages || 0),
+    truncated: Boolean(material.truncated),
+    analysis: material.analysis || null,
     createdAt: material.createdAt || Date.now(),
-  })) : []
+    updatedAt: material.updatedAt || material.createdAt || Date.now(),
+  }
 }
 
 /* ─── FONTES JURIDICAS STORE ──────────────── */
@@ -302,21 +335,30 @@ export const useLegalSourceStore = create(persist(
     notes: {},
     favorites: {},
     updateSource: async (type) => {
-      const res = await fetch(`/api/legal-source?type=${encodeURIComponent(type)}`)
+      if (!['constitution', 'penalCode'].includes(type)) throw new Error('Fonte inválida.')
+      const res = await fetch(`/api/legal-source?type=${encodeURIComponent(type)}`, { signal: AbortSignal.timeout(30000) })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Erro ao atualizar fonte.')
-      set(type === 'constitution' ? { constitution: data } : { penalCode: data })
-      return data
+      const key = type === 'constitution' ? 'constitution' : 'penalCode'
+      const next = chooseLegalSource(get()[key], data)
+      set({ [key]: next })
+      return next
     },
-    setNote: (sourceType, articleId, text) => set((s) => ({
-      notes: {
-        ...s.notes,
-        [`${sourceType}:${articleId}`]: {
-          text,
-          updatedAt: Date.now(),
+    setNote: (sourceType, articleId, text, metadata = {}) => set((s) => {
+      const key = `${sourceType}:${articleId}`
+      const previous = s.notes[key] || {}
+      return {
+        notes: {
+          ...s.notes,
+          [key]: {
+            ...previous,
+            ...metadata,
+            text,
+            updatedAt: Date.now(),
+          },
         },
-      },
-    })),
+      }
+    }),
     toggleFavorite: (sourceType, articleId) => set((s) => {
       const key = `${sourceType}:${articleId}`
       return { favorites: { ...s.favorites, [key]: !s.favorites[key] } }
@@ -328,7 +370,8 @@ export const useLegalSourceStore = create(persist(
 
 export function getAppStateSnapshot() {
   return {
-    version: 1,
+    version: 2,
+    formation: formationSnapshot(),
     tasks: useTaskStore.getState().tasks,
     projects: useProjStore.getState().projects,
     metas: useMetaStore.getState().metas,
@@ -338,6 +381,7 @@ export function getAppStateSnapshot() {
       sound: usePomoStore.getState().sound,
       vol: usePomoStore.getState().vol,
       doneToday: usePomoStore.getState().doneToday,
+      dayKey: usePomoStore.getState().dayKey || null,
       history: usePomoStore.getState().history,
     },
     decks: useFlashStore.getState().decks,
@@ -358,6 +402,7 @@ export function getAppStateSnapshot() {
 
 export function hydrateAppState(state) {
   if (!state) return
+  if (state.formation) hydrateFormation(state.formation)
   if (Array.isArray(state.tasks)) useTaskStore.setState({ tasks: state.tasks })
   if (Array.isArray(state.projects)) useProjStore.setState({ projects: state.projects })
   if (Array.isArray(state.metas)) useMetaStore.setState({ metas: state.metas })
@@ -367,6 +412,7 @@ export function hydrateAppState(state) {
     sound: state.pomo.sound || usePomoStore.getState().sound,
     vol: state.pomo.vol ?? usePomoStore.getState().vol,
     doneToday: state.pomo.doneToday ?? usePomoStore.getState().doneToday,
+    dayKey: state.pomo.dayKey || null,
     history: Array.isArray(state.pomo.history) ? state.pomo.history : usePomoStore.getState().history,
   })
   if (Array.isArray(state.decks)) useFlashStore.setState({ decks: state.decks })
@@ -386,6 +432,7 @@ export function hydrateAppState(state) {
 
 export function subscribeToAppState(listener) {
   const unsubscribers = [
+    useFormationStore.subscribe(listener),
     useTaskStore.subscribe(listener),
     useProjStore.subscribe(listener),
     useMetaStore.subscribe(listener),

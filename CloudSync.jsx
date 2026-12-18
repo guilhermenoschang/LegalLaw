@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore'
 import { db } from '@/lib/firebase'
 import { useAuth } from '@/lib/auth'
@@ -6,59 +6,73 @@ import { getAppStateSnapshot, hydrateAppState, subscribeToAppState } from '@/sto
 
 export default function CloudSync() {
   const { user, localMode } = useAuth()
-  const [status, setStatus] = useState('idle')
-  const hydratedUser = useRef(null)
+  const [status, setStatus] = useState('Aguardando sincronização')
 
   useEffect(() => {
     if (!db || !user || localMode) return undefined
 
     let cancelled = false
     let saveTimer = null
+    let unsubscribe = () => {}
+    let queue = Promise.resolve()
     const stateRef = doc(db, 'users', user.uid, 'appState', 'main')
 
     async function start() {
-      setStatus('syncing')
+      const owner = localStorage.getItem('lf-cloud-owner')
+      if (owner && owner !== user.uid) throw new Error('Outra conta neste navegador. Use um perfil separado para não misturar dados.')
+      setStatus('Carregando dados da conta...')
+      const initial = JSON.stringify(getAppStateSnapshot())
       const snap = await getDoc(stateRef)
-      if (!cancelled && snap.exists() && hydratedUser.current !== user.uid) {
+      if (cancelled) return
+      if (JSON.stringify(getAppStateSnapshot()) !== initial) throw new Error('Alterações durante o carregamento. Exporte o backup antes de recarregar.')
+      if (snap.exists()) {
+        localStorage.setItem('lf-before-cloud', JSON.stringify({ app: 'Legal Flow OS', ...JSON.parse(initial), exportedAt: new Date().toISOString() }))
         hydrateAppState(snap.data())
-        hydratedUser.current = user.uid
       }
-      if (!cancelled) setStatus('synced')
+      localStorage.setItem('lf-cloud-owner', user.uid)
+      unsubscribe = subscribeToAppState(schedule)
+      if (snap.exists()) setStatus('Dados carregados da conta')
+      else schedule()
     }
 
-    start().catch(() => {
-      if (!cancelled) setStatus('error')
+    start().catch(error => {
+      if (!cancelled) setStatus(error.message || 'Sincronização pendente; dados locais preservados.')
     })
 
-    const unsubscribe = subscribeToAppState(() => {
+    function schedule() {
       if (cancelled) return
       window.clearTimeout(saveTimer)
-      saveTimer = window.setTimeout(async () => {
+      saveTimer = window.setTimeout(() => {
+        const snapshot = JSON.parse(JSON.stringify(getAppStateSnapshot()))
+        queue = queue.then(async () => {
+        if (cancelled) return
         try {
-          setStatus('syncing')
+          if (new TextEncoder().encode(JSON.stringify(snapshot)).length > 800000) throw new Error('Backup grande: sincronização pausada. Exporte em Configurações.')
+          setStatus('Sincronizando...')
           await setDoc(stateRef, {
-            ...getAppStateSnapshot(),
+            ...snapshot,
             updatedAt: serverTimestamp(),
-          }, { merge: true })
-          if (!cancelled) setStatus('synced')
-        } catch {
-          if (!cancelled) setStatus('error')
+          })
+          if (!cancelled) setStatus('Dados sincronizados')
+        } catch (error) {
+          if (!cancelled) setStatus(error.message || 'Sincronização pendente; dados locais preservados.')
         }
+        })
       }, 800)
-    })
+    }
 
     return () => {
       cancelled = true
       window.clearTimeout(saveTimer)
       unsubscribe()
     }
-  }, [user, localMode])
+  }, [user?.uid, localMode])
 
   if (!user || localMode) return null
 
   return (
-    <div className="fixed bottom-3 left-3 z-40 rounded-full border border-gray-200 dark:border-gray-700 bg-white/90 dark:bg-gray-900/90 px-3 py-1 text-[11px] text-gray-500 shadow-sm">
-      {status === 'syncing' ? 'Sincronizando...' : status === 'error' ? 'Sync pendente' : 'Dados sincronizados'}
+    <div role="status" className="fixed bottom-3 left-3 z-40 max-w-sm rounded-lg border border-gray-200 dark:border-gray-700 bg-white/90 dark:bg-gray-900/90 px-3 py-1 text-[11px] text-gray-500 shadow-sm">
+      {status}
     </div>
   )
 }

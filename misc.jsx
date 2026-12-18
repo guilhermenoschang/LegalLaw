@@ -2,7 +2,9 @@
 import { useEffect, useState } from 'react'
 import { askAI, askAIJSON } from '@/lib/ai'
 import { searchLegalArticles } from '@/lib/legalSearch'
-import { useLegalSourceStore, useUIStore } from '@/store'
+import { getAppStateSnapshot, hydrateAppState, useLegalSourceStore, useUIStore } from '@/store'
+import { useFormationStore } from '@/store/formation'
+import { safeSource } from '@/lib/formation'
 
 const CF_DATA = {
   'art. 5': { title: 'Título II — Direitos e Garantias Fundamentais', ch: 'Capítulo I', arts: [
@@ -43,28 +45,35 @@ function LegalNotice({ children }) {
 }
 
 export function Constituicao() {
+  const { articleStudy, studyArticle } = useFormationStore()
+  const [page, setPage] = useState(0)
   const { constitution, notes, favorites, updateSource, setNote, toggleFavorite } = useLegalSourceStore()
+  const { setPanel } = useUIStore()
   const [query, setQuery]   = useState('')
   const [result, setResult] = useState(null)
   const [aiExpl, setAiExpl] = useState(null)
   const [loadingId, setLoadingId] = useState(null)
+  const [savedArticleId, setSavedArticleId] = useState(null)
   const [updating, setUpdating] = useState(false)
+  const [refreshMessage, setRefreshMessage] = useState('')
 
   const data = constitution?.articles?.length ? constitution.articles : Object.values(CF_DATA).flatMap((group) => group.arts)
-  const selected = result || { title: constitution ? 'Constituição Federal' : CF_DATA['art. 5'].title, ch: constitution ? `${constitution.articleCount} artigos importados` : CF_DATA['art. 5'].ch, arts: constitution ? data.slice(0, 12) : CF_DATA['art. 5'].arts }
+  const selected = result || { title: constitution ? 'Constituição Federal' : 'Trechos resumidos para estudo — consulte a fonte oficial', ch: constitution ? `${constitution.articleCount} dispositivos importados` : 'Seleção parcial', arts: data }
+  const visibleArticles = selected.arts.slice(page * 12, (page + 1) * 12)
 
   useEffect(() => {
     if (!constitution) refresh()
   }, [])
 
   const search = (q) => {
+    setPage(0)
     const term = String(q || query).trim()
-    if (!term) return
+    if (!term) { setResult(null); return }
 
     if (constitution?.articles?.length) {
       const found = searchLegalArticles(constitution.articles, term)
       if (found.length) {
-        setResult({ title: 'Resultado da busca', ch: `${found.length} artigo(s)`, arts: found.slice(0, 50) })
+        setResult({ title: 'Resultado da busca', ch: `${found.length} dispositivo(s)`, arts: found })
         setAiExpl(null)
         return
       }
@@ -89,11 +98,20 @@ export function Constituicao() {
 
   const refresh = async () => {
     setUpdating(true)
+    setRefreshMessage('')
     try {
       const updated = await updateSource('constitution')
-      setResult({ title: 'Constituição Federal atualizada', ch: `${updated.articleCount} artigos importados`, arts: updated.articles.slice(0, 12) })
+      setPage(0)
+      setResult({
+        title: updated.stale ? 'Constituição Federal - versão local' : 'Constituição Federal atualizada',
+        ch: `${updated.articleCount} artigos importados`,
+        arts: updated.articles,
+      })
+      setRefreshMessage(updated.stale
+        ? 'As fontes oficiais não responderam. A versão local foi mantida e a tentativa foi registrada.'
+        : 'Texto consultado com sucesso em fonte oficial.')
     } catch (err) {
-      alert(err.message || 'Erro ao atualizar Constituicao.')
+      setRefreshMessage(err.message || 'Erro ao atualizar a Constituição.')
     } finally {
       setUpdating(false)
     }
@@ -121,10 +139,16 @@ export function Constituicao() {
     }
   }
 
+  const saveArticleNote = (articleId, articleLabel) => {
+    setNote('constitution', articleId, notes[`constitution:${articleId}`]?.text || '', { label: articleLabel })
+    setSavedArticleId(articleId)
+    window.setTimeout(() => setSavedArticleId((current) => current === articleId ? null : current), 2200)
+  }
+
   return (
     <div className="fade-in">
       <LegalNotice>
-        Fonte atualizavel pelo Planalto. Suas notas e favoritos ficam separados por artigo para preservar o historico mesmo quando o texto legal for atualizado.
+        Fonte atualizável pelo Planalto, Senado Federal e Câmara dos Deputados. Suas notas e favoritos ficam separados por artigo para preservar o histórico mesmo quando o texto legal for atualizado.
       </LegalNotice>
       <div className="flex gap-2 flex-wrap mb-4">
         {Object.keys(CF_DATA).map((k) => (
@@ -136,12 +160,33 @@ export function Constituicao() {
         <button onClick={refresh} disabled={updating} className="btn-primary text-xs">
           {updating ? 'Atualizando...' : 'Atualizar fonte oficial'}
         </button>
-        {constitution?.fetchedAt && <span className="chip bg-teal-50 text-teal-700 border-teal-200">Atualizada em {new Date(constitution.fetchedAt).toLocaleString('pt-BR')}</span>}
+        {constitution?.fetchedAt && !constitution.stale && (
+          <span className="chip bg-teal-50 text-teal-700 border-teal-200">
+            Fonte oficial consultada em {new Date(constitution.fetchedAt).toLocaleString('pt-BR')}
+          </span>
+        )}
+        {constitution?.fetchedAt && constitution.stale && (
+          <span className="chip bg-amber-50 text-amber-800 border-amber-200">
+            Versão local de {new Date(constitution.fetchedAt).toLocaleString('pt-BR')}
+            {constitution.checkedAt ? ` · tentativa em ${new Date(constitution.checkedAt).toLocaleString('pt-BR')}` : ''}
+          </span>
+        )}
       </div>
+      {refreshMessage && (
+        <div className={`mb-4 rounded border px-3 py-2 text-xs ${constitution?.stale ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-teal-200 bg-teal-50 text-teal-800'}`}>
+          {refreshMessage}
+        </div>
+      )}
       <div className="flex gap-2 mb-4">
         <input className="input flex-1" placeholder="Buscar artigo, palavra ou sigla (ex: art. 5, TCU)..." value={query}
           onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && search()} />
         <button className="btn-primary" onClick={() => search()}>Buscar</button>
+        <button className="btn-secondary" onClick={() => {setQuery(''); setResult(null); setPage(0)}}>Todos</button>
+      </div>
+      <div className="flex flex-wrap gap-3 mb-3 text-xs items-center">
+        <button className="btn-secondary" onClick={() => { setPage(0); setResult({title:'Revisões constitucionais pendentes', ch:'Pelo seu histórico de estudo', arts:data.filter(a => articleStudy[a.id || a.n.toLowerCase().replace(/\s+/g,'-')]?.dueAt <= Date.now())}) }}>Revisar estudados</button>
+        <span>{Object.keys(articleStudy).length} dispositivos marcados · confiança autodeclarada</span>
+        {safeSource(constitution?.sourceUrl) && <a className="underline" target="_blank" rel="noreferrer" href={safeSource(constitution.sourceUrl)}>Abrir fonte do texto</a>}
       </div>
 
       <div className="card overflow-hidden p-0">
@@ -155,7 +200,7 @@ export function Constituicao() {
               Nenhum artigo semelhante foi encontrado.
             </div>
           )}
-          {selected.arts.map((a, index) => {
+          {visibleArticles.map((a, index) => {
             const articleId = a.id || a.n.toLowerCase().replace(/\s+/g, '-')
             const noteKey = `constitution:${articleId}`
             return (
@@ -177,6 +222,10 @@ export function Constituicao() {
                 </div>
               </div>
               <p className="text-sm leading-relaxed text-gray-700 dark:text-gray-300">{a.t}</p>
+              <div className="flex flex-wrap gap-2 items-center mt-3 text-xs">
+                <label>Registrar estudo e confiança: <select aria-label={`Confiança em ${a.n}`} className="select" value="" onChange={e => studyArticle(articleId, Number(e.target.value))}><option value="">Selecionar</option><option value="1">1 · Preciso retomar</option><option value="2">2 · Tenho dúvidas</option><option value="3">3 · Consigo explicar</option><option value="4">4 · Aplico em casos</option><option value="5">5 · Resolvo com segurança</option></select></label>
+                {articleStudy[articleId] && <span>Estudado · confiança {articleStudy[articleId].confidence}/5 · revisar {new Date(articleStudy[articleId].dueAt).toLocaleDateString('pt-BR')}</span>}
+              </div>
               {aiExpl?.articleId === articleId && (
                 <div className="mt-3 min-w-0 rounded-md border-l-4 border-brand-400 bg-brand-50 px-3 py-3 dark:bg-brand-900/20" aria-live="polite">
                   <div className="mb-1 flex items-center justify-between gap-3">
@@ -204,13 +253,22 @@ export function Constituicao() {
                 className="input h-16 resize-none mt-3 text-xs"
                 placeholder="Anotacoes deste artigo..."
                 value={notes[noteKey]?.text || ''}
-                onChange={(e) => setNote('constitution', articleId, e.target.value)}
+                onChange={(e) => setNote('constitution', articleId, e.target.value, { label: a.n })}
               />
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <span className={`text-[11px] ${savedArticleId === articleId ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400'}`} aria-live="polite">
+                  {savedArticleId === articleId ? 'Anotação salva.' : 'Alterações preservadas automaticamente.'}
+                </span>
+                <div className="flex gap-2">
+                  <button className="btn-secondary text-xs" onClick={() => setPanel('anotacoes')}>Ver em Anotações</button>
+                  <button className="btn-primary text-xs" onClick={() => saveArticleNote(articleId, a.n)}>Salvar anotação</button>
+                </div>
+              </div>
             </div>
           )})}
         </div>
       </div>
-
+      <div className="flex gap-3 items-center mt-3 text-sm"><button className="btn-secondary" disabled={page === 0} onClick={() => setPage(p => p-1)}>Anterior</button><span>Página {page+1} de {Math.max(1,Math.ceil(selected.arts.length/12))}</span><button className="btn-secondary" disabled={(page+1)*12 >= selected.arts.length} onClick={() => setPage(p => p+1)}>Próxima</button></div>
     </div>
   )
 }
@@ -225,12 +283,12 @@ export function Quiz() {
   const [cfg, setCfg] = useState({ tema: 'Direitos Fundamentais', dif: 'Médio', num: 2, foco: 'Conceitos gerais' })
 
   const gerar = async () => {
-    setLoading(true); setQs([]); setError('')
+    setLoading(true); setQs([]); setError(''); setAnswered(0); setCorrect(0)
     try {
       const r = await askAIJSON(
         `Gere ${cfg.num} questão(ões) de múltipla escolha sobre ${cfg.tema}, nível ${cfg.dif}, foco ${cfg.foco}. JSON apenas sem markdown: {"questoes":[{"pergunta":"...","alternativas":["A) ...","B) ...","C) ...","D) ..."],"correta":0,"explicacao":"..."}]}`
       )
-      if (!Array.isArray(r.questoes) || r.questoes.length === 0) {
+      if (!Array.isArray(r.questoes) || r.questoes.length === 0 || r.questoes.some(q => typeof q.pergunta !== 'string' || !Array.isArray(q.alternativas) || q.alternativas.length !== 4 || q.alternativas.some(a => typeof a !== 'string') || !Number.isInteger(q.correta) || q.correta < 0 || q.correta > 3)) {
         throw new Error('A IA nao retornou questoes validas. Tente gerar novamente.')
       }
       setQs(r.questoes.map((q) => ({ ...q, answered: null })))
@@ -308,15 +366,15 @@ export function Quiz() {
           {q.alternativas.map((a, ai) => {
             const state = q.answered !== null ? (ai === q.correta ? 'correct' : ai === q.answered ? 'wrong' : 'neutral') : 'idle'
             return (
-              <div key={ai} onClick={() => responder(qi, ai)}
-                className={`flex gap-3 items-start px-3 py-2.5 rounded-lg border mb-2 text-sm cursor-pointer transition-colors leading-snug ${
+              <button key={ai} onClick={() => responder(qi, ai)} disabled={q.answered !== null}
+                className={`flex w-full text-left gap-3 items-start px-3 py-2.5 rounded-lg border mb-2 text-sm cursor-pointer transition-colors leading-snug ${
                   state === 'correct' ? 'border-teal-400 bg-teal-50 text-teal-800 dark:bg-teal-900/20' :
                   state === 'wrong'   ? 'border-red-300 bg-red-50 text-red-800 dark:bg-red-900/20' :
                   state === 'neutral' ? 'border-gray-200 dark:border-gray-700 opacity-60' :
                   'border-gray-200 dark:border-gray-700 hover:border-brand-300 hover:bg-brand-50 dark:hover:bg-brand-900/20'
                 }`}>
                 {a}
-              </div>
+              </button>
             )
           })}
           {q.answered !== null && (
@@ -341,8 +399,8 @@ export function Pena() {
 
   const calc = () => {
     const final = Math.max(0, form.base - form.aten + form.agr)
-    const regime = final > 8 ? 'Fechado como regra inicial' : final > 4 ? 'Semiaberto como regra inicial' : 'Aberto em hipoteses favoraveis'
-    const obs = 'Resultado orientativo. Reincidencia, violencia, circunstancias judiciais, concurso de crimes, substituicao e sursis podem alterar a conclusao.'
+    const regime = 'Não determinado'
+    const obs = 'Esta conta é apenas aritmética. Não aplica o método trifásico, limites legais, frações, concurso de crimes, substituição, sursis ou regras de regime. Não representa dosimetria válida.'
     setResult({ final, regime, obs })
   }
 
@@ -367,9 +425,9 @@ export function Pena() {
   return (
     <div className="fade-in">
       <LegalNotice>
-        Catalogo atualizavel pelo Planalto e calculo educacional. Para atender o Codigo Penal inteiro, o sistema busca penas no texto oficial e preserva a dosimetria como ferramenta de apoio, nao decisao automatica.
+        Catálogo de dispositivos extraídos do texto oficial. A conta abaixo é um exercício aritmético e não cobre a dosimetria do Código Penal. Multa e restrição de direitos não são convertidas em anos de prisão.
       </LegalNotice>
-      <div className="grid grid-cols-[minmax(320px,420px)_1fr] gap-4">
+      <div className="grid lg:grid-cols-[minmax(320px,420px)_minmax(0,1fr)] gap-4">
       <div className="card space-y-4">
         <h3 className="text-sm font-medium">Calculadora de Pena</h3>
         <div>
@@ -396,14 +454,15 @@ export function Pena() {
           <label className="label">Dias-multa, se aplicavel</label>
           <input type="number" className="input" min={0} value={form.multaDias} onChange={(e) => setForm({ ...form, multaDias: Number(e.target.value) || 0 })} />
         </div>
-        <button className="btn-primary w-full justify-center" onClick={calc}>Calcular pena final</button>
+        <button className="btn-primary w-full justify-center" onClick={calc}>Conferir valores informados</button>
 
         {result && (
           <div className="bg-gray-50 dark:bg-gray-800 rounded-xl p-4 space-y-3">
-            <div className="grid grid-cols-2 gap-4">
-              <div><div className="text-2xl font-medium">{result.final.toFixed(1)} anos</div><div className="text-xs text-gray-500">Pena final</div></div>
+            {form.tipo === 'privativa' && <div className="grid grid-cols-2 gap-4">
+              <div><div className="text-2xl font-medium">{result.final.toFixed(1)} anos</div><div className="text-xs text-gray-500">Resultado aritmético</div></div>
               <div><div className="text-xl font-medium text-brand-600">{result.regime}</div><div className="text-xs text-gray-500">Regime inicial</div></div>
-            </div>
+            </div>}
+            {form.tipo === 'restritiva' && <p className="text-sm">Substituição por restritiva de direitos exige análise dos requisitos legais; não há conversão automática neste módulo.</p>}
             <p className="text-xs text-gray-500 pt-2 border-t border-gray-200 dark:border-gray-700">{result.obs}</p>
             {form.tipo === 'multa' && <p className="text-xs text-gray-500">Multa informada: {form.multaDias} dias-multa. O valor depende da situacao economica e parametros legais.</p>}
           </div>
@@ -439,8 +498,43 @@ export function Pena() {
 // ─── Config ─────────────────────────────────────────────────────────────────────
 export function Config() {
   const { darkMode, toggleDarkMode } = useUIStore()
+  const [backupStatus, setBackupStatus] = useState('')
+
+  const exportBackup = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      app: 'Legal Flow OS',
+      ...getAppStateSnapshot(),
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `legal-flow-backup-${new Date().toISOString().slice(0, 10)}.json`
+    anchor.click()
+    URL.revokeObjectURL(url)
+    setBackupStatus('Backup exportado.')
+  }
+
+  const importBackup = async (event) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    try {
+      const data = JSON.parse(await file.text())
+      if (data?.app !== 'Legal Flow OS' || typeof data.version !== 'number') {
+        throw new Error('Arquivo de backup inválido.')
+      }
+      if (!window.confirm('Importar este backup substituirá os dados atuais das áreas incluídas. Continuar?')) return
+      hydrateAppState(data)
+      setBackupStatus('Backup importado com sucesso.')
+    } catch (error) {
+      setBackupStatus(error.message || 'Não foi possível importar o backup.')
+    }
+  }
+
   return (
-    <div className="fade-in max-w-md">
+    <div className="fade-in max-w-2xl space-y-4">
       <div className="card space-y-4">
         <h3 className="text-sm font-medium">Configurações</h3>
         <div className="flex items-center justify-between py-2 border-b border-gray-100 dark:border-gray-800">
@@ -454,6 +548,23 @@ export function Config() {
           <p className="text-xs text-gray-500 mb-2">As chaves de IA devem ficar no servidor. Configure <code className="bg-gray-100 dark:bg-gray-800 px-1 rounded">GEMINI_API_KEY</code> ou <code className="bg-gray-100 dark:bg-gray-800 px-1 rounded">ANTHROPIC_API_KEY</code> no ambiente de deploy.</p>
           <div className="bg-gray-50 dark:bg-gray-800 rounded-lg p-3 text-xs font-mono text-gray-500">Frontend -&gt; /api/ai -&gt; provedor de IA</div>
         </div>
+      </div>
+      <div className="card">
+        <h3 className="text-sm font-medium">Backup dos dados</h3>
+        <p className="mt-1 text-xs leading-relaxed text-gray-500">Inclui Formação (OAB, TCC, avaliações, escrita e revisão constitucional), disciplinas, textos extraídos, análises, anotações, tarefas, agenda, metas e estudos. Não inclui arquivos originais ou áudio bruto. O arquivo permanece no seu computador.</p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button className="btn-primary" onClick={exportBackup}>Exportar backup</button>
+          <button className="btn-secondary" onClick={() => {
+            const recovery = localStorage.getItem('lf-before-cloud')
+            if (!recovery) { setBackupStatus('Nenhuma cópia anterior à sincronização disponível.'); return }
+            const url = URL.createObjectURL(new Blob([recovery], {type:'application/json'})); const a = document.createElement('a'); a.href = url; a.download = 'legal-flow-antes-da-sincronizacao.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url),1000)
+          }}>Recuperar cópia antes da sincronização</button>
+          <label className="btn-secondary cursor-pointer">
+            Importar backup
+            <input type="file" accept="application/json,.json" className="hidden" onChange={importBackup} />
+          </label>
+        </div>
+        {backupStatus && <p className="mt-3 text-xs text-gray-600 dark:text-gray-300" role="status">{backupStatus}</p>}
       </div>
     </div>
   )

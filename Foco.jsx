@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { usePomoStore, useTaskStore, useUIStore } from '@/store'
+import { focusWeek } from '@/lib/formation'
 
 const CIRC = 478
 
@@ -16,6 +17,7 @@ function useSoundEngine(sound, vol, running) {
       try { gainRef.current.gain.setTargetAtTime(0, ctxRef.current.currentTime, 0.1) } catch {}
     }
     const nodes = nodesRef.current
+    if (gainRef.current) nodes.push(gainRef.current)
     nodesRef.current = []
     window.setTimeout(() => {
       nodes.forEach((node) => {
@@ -76,6 +78,7 @@ function useSoundEngine(sound, vol, running) {
       osc.start(now)
       osc.stop(now + 0.18)
       nodesRef.current.push(osc, clickGain)
+      osc.onended = () => { osc.disconnect(); clickGain.disconnect(); nodesRef.current = nodesRef.current.filter(n => n !== osc && n !== clickGain) }
     }
     timersRef.current.push(window.setInterval(tick, 900 + Math.random() * 700))
   }
@@ -132,39 +135,42 @@ function useSoundEngine(sound, vol, running) {
   useEffect(() => {
     if (gainRef.current) gainRef.current.gain.value = (vol / 100) * 0.45
   }, [vol])
+  useEffect(() => () => { stop(); ctxRef.current?.close(); ctxRef.current = null }, [])
+}
+
+// Mounted by Layout so navigation never pauses the timer or ambient audio.
+export function FocusRuntime() {
+  const pomo = usePomoStore()
+  useSoundEngine(pomo.sound, pomo.vol, pomo.running)
+  useEffect(() => {
+    if (!pomo.running) return
+    let last = Date.now()
+    const timer = setInterval(() => {
+      const state = usePomoStore.getState()
+      if (!state.running) return
+      const elapsed = Math.floor((Date.now() - last) / 1000)
+      if (elapsed < 1) return
+      last += elapsed * 1000
+      const left = Math.max(0, state.left - elapsed)
+      usePomoStore.setState({left})
+      if (left > 0) return
+      state.setRunning(false)
+      if (state.mode === 'work') {
+        const task = useTaskStore.getState().tasks.find(t => t.id === state.activeTaskId)
+        state.completeCycle(task?.title)
+        state.setMode((state.cycles + 1) % Math.max(1, state.cfg.cycles) === 0 ? 'long' : 'short')
+      } else state.setMode('work')
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [pomo.running, pomo.mode])
+  return null
 }
 
 export default function Foco() {
   const pomo = usePomoStore()
   const { tasks } = useTaskStore()
   const { setPanel } = useUIStore()
-  const intervalRef = useRef(null)
-
-  useSoundEngine(pomo.sound, pomo.vol, pomo.running)
-
-  // Tick
-  useEffect(() => {
-    if (pomo.running) {
-      intervalRef.current = setInterval(() => {
-        if (pomo.left <= 0) { handleEnd(); return }
-        pomo.tick()
-      }, 1000)
-    } else {
-      clearInterval(intervalRef.current)
-    }
-    return () => clearInterval(intervalRef.current)
-  }, [pomo.running, pomo.left])
-
-  const handleEnd = () => {
-    pomo.setRunning(false)
-    if (pomo.mode === 'work') {
-      const t = tasks.find((x) => x.id === pomo.activeTaskId)
-      pomo.completeCycle(t?.title)
-      pomo.cycles >= pomo.cfg.cycles - 1 ? pomo.setMode('long') : pomo.setMode('short')
-    } else {
-      pomo.setMode('work')
-    }
-  }
+  const today = focusWeek(pomo.history)[6].value
 
   const toggle = () => pomo.setRunning(!pomo.running)
 
@@ -173,7 +179,7 @@ export default function Foco() {
   const offset = Math.round(CIRC * (1 - pct))
   const activeTask = tasks.find((t) => t.id === pomo.activeTaskId)
   const completedPct = Math.round((1 - pct) * 100)
-  const nextMode = pomo.mode === 'work' ? (pomo.cycles >= pomo.cfg.cycles - 1 ? 'pausa longa' : 'pausa curta') : 'foco'
+  const nextMode = pomo.mode === 'work' ? ((pomo.cycles + 1) % Math.max(1,pomo.cfg.cycles) === 0 ? 'pausa longa' : 'pausa curta') : 'foco'
 
   const MODES = [['work','Foco'],['short','Pausa curta'],['long','Pausa longa']]
   const SOUNDS = [
@@ -310,7 +316,7 @@ export default function Foco() {
 
         {/* Histórico */}
         <div className="card">
-          <h4 className="text-[11px] font-medium text-gray-400 uppercase tracking-wider mb-3">Histórico de hoje</h4>
+          <h4 className="text-[11px] font-medium text-gray-400 uppercase tracking-wider mb-3">Histórico recente · {today} hoje</h4>
           <div className="space-y-1 max-h-32 overflow-y-auto">
             {pomo.history.length ? pomo.history.slice(0, 8).map((h, i) => (
               <div key={i} className="flex justify-between text-xs py-1 border-b border-gray-100 dark:border-gray-800 last:border-0">

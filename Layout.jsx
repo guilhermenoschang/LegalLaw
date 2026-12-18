@@ -3,14 +3,17 @@ import Sidebar from './Sidebar'
 import { useUIStore } from '@/store'
 import ChatBubble from '@/components/chat/ChatBubble'
 import { useAuth } from '@/lib/auth'
+import { FocusRuntime } from '@/components/foco/Foco'
 
 const PANELS = {
+  formacao:     lazy(() => import('@/components/formation/Formation')),
   agenda:       lazy(() => import('@/components/agenda/Agenda')),
   tarefas:      lazy(() => import('@/components/tarefas/Tarefas')),
   foco:         lazy(() => import('@/components/foco/Foco')),
   projetos:     lazy(() => import('@/components/projetos/Projetos')),
   metas:        lazy(() => import('@/components/metas/Metas')),
   disciplinas:  lazy(() => import('@/components/disciplinas/Disciplinas')),
+  biblioteca:   lazy(() => import('@/components/biblioteca/Biblioteca')),
   estudos:      lazy(() => import('@/components/estudos/Estudos')),
   anotacoes:    lazy(() => import('@/components/anotacoes/Anotacoes')),
   audio:        lazy(() => import('@/components/audio/AudioAulas')),
@@ -22,9 +25,11 @@ const PANELS = {
 }
 
 const TITLES = {
+  formacao: 'Formação jurídica',
   agenda: 'Agenda', tarefas: 'Tarefas', foco: 'Foco — Pomodoro',
   projetos: 'Projetos', metas: 'Metas', estudos: 'Estudos',
   disciplinas: 'Disciplinas',
+  biblioteca: 'Biblioteca de Materiais',
   anotacoes: 'Anotações', audio: 'Áudio/Aulas',
   constituicao: 'Constituição Federal', pena: 'Calculadora de Pena',
   quiz: 'Quiz IA', dashboard: 'Dashboard', config: 'Configurações',
@@ -38,6 +43,7 @@ export default function Layout() {
   return (
     <div className="flex h-screen overflow-hidden bg-gray-50 dark:bg-gray-950">
       <Sidebar />
+      <FocusRuntime />
 
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
         {/* Topbar */}
